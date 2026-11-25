@@ -20,7 +20,7 @@ import matplotlib.pyplot as plt
 import torch.nn as nn
 #import time as tm
 #from torch.func import jacrev, vmap
-from tqdm import tqdm
+#from tqdm import tqdm
 import sys
 from typing import List
 import os
@@ -164,7 +164,7 @@ def calculate_physics_loss(commcoeff: tc.Tensor, collcoef: tc.Tensor, cnstcoef: 
 loaded = False# Set True to load control fields from a file
 FouFeat = True# Whether or not to use Fourier features
 
-nval = 2#Number of validation states (not used during the optimization)
+nval = 1#Number of validation states (not used during the optimization)
 filesctrl = "../../data_files/Control/StchKr_Had_1noi.csv"
 Liedim = 3#Dimension of the Lie-algebra
 nist = 7# NUmber of initial states
@@ -172,61 +172,53 @@ Nfield=3# Number of control fields
 Nedo= Liedim*nist# Number of differential equations to solve
 Ncoll = 2#Number of collapse operators
 
-SWEEP = "Nt"# Put "Nt" or "Sig" to sweep over the number of collocation points or the standard deviation of the dataset
+SWEEP = "Sig"# Put "Nt" or "Sig" to sweep over the number of collocation points or the standard deviation of the dataset
 
 if (SWEEP == "Sig"):
-    params_list = np.linspace(0.025, 0.05, 2)# Standard deviation of the Gaussian error for the observables
-    Nt = 50
+    params_list = np.linspace(0.0, 0.2, 20)# Standard deviation of the Gaussian error for the observables
+    Nt = 200
 else:
-    params_list = np.arange(50, 510, 50)
+    params_list = np.arange(50, 610, 20)
     sig = 0.025
 
-ls_errs_gams = np.zeros_like(params_list)
-ls_errs_fields = np.zeros_like(params_list)
+ls_errs_gams = np.zeros(len(params_list), dtype=float)
+ls_errs_fields = np.zeros(len(params_list), dtype=float)
+ls_std_gams = np.zeros(len(params_list), dtype=float)
+ls_std_fields = np.zeros(len(params_list), dtype=float)
 
+Nguesses = 10
+np.random.seed(42)
 
-init_guess_gams = [1.0, 1.0]
-
-if loaded:
-  loadedfields = pd.read_csv(filesctrl)
-
-  t_points =  loadedfields.iloc[::2,0].to_numpy()
-  dt = t_points[1]-t_points[0]
-  t_points = t_points - 0.5*dt*np.ones_like(t_points)
-  tfinal      = t_points[-1] + dt
-  t_points = np.concatenate([t_points, np.array([tfinal])])
-  N           = len(t_points)
-
-  ctrls = loadedfields.iloc[::2,1:4].to_numpy()
-  ctrls = np.concatenate([ctrls, np.zeros((1,Nfield))], axis=0)
-  ctrls[-1,:] = 1.5*ctrls[-2,:] - 0.5*ctrls[-3,:]
-else:
-  tfinal = 2.#2.52*np.pi
-  N = Nt#Number of collocation points
-
-  def Field(t):
-      return ( 1.5* np.sin(2.0 * t) - 0.3*np.cos(3* t - 0.5) + 0.4*np.sin(7.0 * t)
-          )*np.sin(np.pi*t/tfinal)**2
-
-  t_points = np.linspace(0., tfinal, N)
-
-  ctrls = np.zeros((len(t_points), Nfield))
-
-  ctrls[:,0] = Field(t_points)
-  if (Nfield > 1):
-    ctrls[:,1] = np.cos(np.pi*t_points/tfinal)
-    if (Nfield > 2):
-        ctrls[:,2] = 0.5*(-1 + np.sin(np.pi*t_points/tfinal))
-
-  #for i in range(Nfield):
-  #  ctrls[:, i] = np.stack([envel(t, tfinal) for t in t_points]) * ctrls[:, i]
-  #ctrls[:,1] = -0.5 * np.ones_like(t_points)
+#for i in range(Nfield):
+#  ctrls[:, i] = np.stack([envel(t, tfinal) for t in t_points]) * ctrls[:, i]
+#  ctrls[:,1] = -0.5 * np.ones_like(t_points)
 
 gams = [0.3, 0.5]#Decay rates for the Lindblad operators
 
-# START THE FUNCTION HERE
 
-for k, sig in enumerate(params_list):
+for k, var in enumerate(params_list):
+    tfinal = 2.#2.52*np.pi
+    if (SWEEP == "Nt"):
+        N = var#Number of collocation points
+    else:
+        sig = var
+        N = Nt
+
+    def Field(t):
+        return ( 1.5* np.sin(2.0 * t) - 0.3*np.cos(3* t - 0.5) + 0.4*np.sin(7.0 * t)
+            )*np.sin(np.pi*t/tfinal)**2
+
+    t_points = np.linspace(0., tfinal, N)
+
+    ctrls = np.zeros((len(t_points), Nfield))
+
+    ctrls[:,0] = Field(t_points)
+    if (Nfield > 1):
+      ctrls[:,1] = np.cos(np.pi*t_points/tfinal)
+      if (Nfield > 2):
+          ctrls[:,2] = 0.5*(-1 + np.sin(np.pi*t_points/tfinal))
+
+
     time =  tc.linspace(
             0,
             t_points[-1],
@@ -238,12 +230,11 @@ for k, sig in enumerate(params_list):
 
 
     Instates = []
-    np.random.seed(42)  # Set a random seed for reproducibility
 
     for _ in range(nist+nval):
         p = np.ones(3)
         while(np.sum(p*p) > 1.):
-            p = 0.5*np.random.randn(3)
+            p = np.random.uniform(-1, 1, 3)
             rho0 = qt.Qobj(0.5*np.array([[1.+p[2], p[0]-1j*p[1]],[p[0]+1j*p[1], 1.-p[2]]]))
         Instates.append(rho0)
 
@@ -272,7 +263,6 @@ for k, sig in enumerate(params_list):
         Valdat.append(result.expect)
 
     Valdat = np.array(Valdat[:nist]).reshape(Liedim*nval, N).T
-    Valdat += sig * np.random.randn(*Valdat.shape)
 
 
     commcoeff = tc.zeros(Liedim, Liedim, Liedim, dtype=time.dtype)
@@ -324,48 +314,17 @@ for k, sig in enumerate(params_list):
         N_of_paramater= 0).to(device)
     """
 
-
-
-    # Rede 2: Aprende apenas os campos de controle
-    neuronio = [128, 128, 128]
-
-    Rede_Campos = Rede(
-        neuronio=neuronio,
-        input_=1,
-        output_=NUM_CAMPOS,
-        activation=[SIN()]*3,
-        creat_p=False,    
-        use_fourier=True,
-        n_freq=20,
-        f_max=0.5
-    ).to(device)
-    """
-    Rede_Campos = my.Rede(
-        neuronio    = neuronio,
-        input_      = 1,
-        output_     = NUM_CAMPOS,
-        activation  =[tc.nn.Tanh()]*len(neuronio),
-        creat_p     =True,
-        N_of_paramater= 0).to(device)
-    """
-
-
-
     opt_observables = tc.optim.Adam(Rede_Estados.parameters(), lr=1e-3)
     scheduler_obs = tc.optim.lr_scheduler.ReduceLROnPlateau(opt_observables, mode='min', factor=0.5, patience=300)
-
     best_val_loss = float("inf")
     best_state = None
     early_stop_patience = 300
     epochs_without_improvement = 0
     min_delta = 1e-8
-
-    #Split into training and validation sets to avoid overfitting noisy data
+     #Split into training and validation sets to avoid overfitting noisy data
     n_val = int(N * 0.3)
     n_train = N - n_val
-
     idx = np.arange(N)
-
     np.random.shuffle(idx)# This function shuffles the indices of the data points.
     idx_train = tc.as_tensor(idx[:n_train], dtype=tc.long, device=device)
     idx_val   = tc.as_tensor(idx[n_train:], dtype=tc.long, device=device)
@@ -388,7 +347,7 @@ for k, sig in enumerate(params_list):
     #    if isinstance(obj, nn.Module):
     #        ids = {id(p) for p in obj.parameters()}
     #        print(name, len(ids), len(ids & opt_ids))
-    for epoca in tqdm(range(300)):
+    for epoca in range(300):
         Rede_Estados.train()
         opt_observables.zero_grad()
         y_pred = Rede_Estados(times_train)
@@ -448,8 +407,9 @@ for k, sig in enumerate(params_list):
             break
         scheduler_obs.step(loss_val)
         #scheduler_obs.step(loss_estados)
-        if (epoca + 1) % 500 == 0:
-            print(f"Epoch {epoca+1} | Loss Estados: {loss_val.item():.2e}")
+        #if (epoca + 1) % 500 == 0:
+        #    print(f"Epoch {epoca+1} | Loss Estados: {loss_val.item():.2e}")
+
     Rede_Estados.load_state_dict(best_state)
     Rede_Estados.train()
     time_grad = time.detach().clone().requires_grad_(True)
@@ -464,206 +424,236 @@ for k, sig in enumerate(params_list):
         )[0]
         for j in range(y_fixo.shape[1])
     ], dim=1)
+
     y_fixo_np = y_fixo.detach().cpu().numpy()
     dX_dt_fixo_np = dX_dt_fixo.detach().cpu().numpy()
-
-    istate = 5
-
-
-    # if a.shape = [n, m, l] and b.shape = [m, j],
-    # torch.tensordot(a, b, dims = ([1], [0]))
-    # produces a tensor of shape [n, l, j], where each element is computed by summing over the specified index/indices.
-    # 
-    # if a.shape = [n, m, l] and b.shape = [n, l, j],
-    # torch.bmm(a, b)
-    # produces a tensor of shape [n, m, j], where the n-th element in the 1st index is computed as the matrix multiplication of the matrices in the n-th index of a and b.
-
-
-    y_fixo = y_fixo.detach()
-    #time = time.detach().requires_grad_(True)
-    opt_campos = tc.optim.Adam(Rede_Campos.parameters(), lr=5e-3)
-    scheduler_cam = tc.optim.lr_scheduler.ReduceLROnPlateau(opt_campos, mode='min', factor=0.5, patience=200)
-
-    param_qutip = tc.tensor([0.0, 0.0], device=device)
-    #param_qutip = Rede_Campos.parametro
-
-
-    for n, t in [("y_fixo", y_fixo), ("dX_dt_fixo", dX_dt_fixo), ("time", time), ("param_qutip", param_qutip)]:
-        print(n, t.requires_grad, t.grad_fn)
-
-    for epoca in tqdm(range(200)):
-        opt_campos.zero_grad()
         
-        # Rede de campos prevê J(t)
-        z = Rede_Campos(time)
-        j_fields = [z[:, i:i+1] for i in range(NUM_CAMPOS)]
-        j_fields = tc.stack(j_fields)
-        j_fields = j_fields.squeeze(-1)
-        j_fields = j_fields.T
+    #LOOP IN DIFFERENT INITIAL GUESSES FOR THE DECAY RATES
+    MAE_Fields = np.zeros(Nguesses, dtype=float)
+    MAE_Gammas = np.zeros(Nguesses, dtype=float)
 
-        loss_edo = 0.0
-        for estado_idx in range(NUM_ESTADOS):
-            idx_start = estado_idx * NUM_OBSERVAVEIS
-            idx_end = idx_start + NUM_OBSERVAVEIS
+    for l in range(Nguesses):
+        init_guess_gams = np.random.uniform(0., 1., Ncoll)
+        # Rede 2: Aprende apenas os campos de controle
+        neuronio = [128, 128, 128]
 
-            y_cond = y_fixo[:, idx_start:idx_end]
-            dX_dt_cond = dX_dt_fixo[:, idx_start:idx_end]
-            #Consider taking param_qutip**2 if negative values are explored
-            residuos = calculate_physics_loss(commcoeff, collcoef, cnstcoef, param_qutip, y_cond, dX_dt_cond, j_fields)
-            loss_edo += residuos.mean()
-
-        loss_edo /= NUM_ESTADOS
+        Rede_Campos = Rede(
+            neuronio=neuronio,
+            input_=1,
+            output_=NUM_CAMPOS,
+            activation=[SIN()]*3,
+            creat_p=False,    
+            use_fourier=True,
+            n_freq=20,
+            f_max=0.5
+        ).to(device)
         """
-        dz = tc.cat([
-            tc.autograd.grad(
-                outputs=z[:, j],
-                inputs=time_grad,
-                grad_outputs=tc.ones_like(z[:, j]),
-                create_graph=False,
-                retain_graph=True
-            )[0]
-            for j in range(z.shape[1])
-        ], dim=1)
+        Rede_Campos = my.Rede(
+            neuronio    = neuronio,
+            input_      = 1,
+            output_     = NUM_CAMPOS,
+            activation  =[tc.nn.Tanh()]*len(neuronio),
+            creat_p     =True,
+            N_of_paramater= 0).to(device)
         """
-        loss_endpts = ((j_fields[0,:] - tc.from_numpy(ctrls[0,:]))**2).mean() + ((j_fields[-1,:] - tc.from_numpy(ctrls[-1,:]))**2).mean()
-        loss_total = loss_edo + 0.5*loss_endpts#
-
-        loss_total.backward()
-        opt_campos.step()
-        scheduler_cam.step(loss_total)
-
-        #if (epoca + 1) % 500 == 0:
-        #    print(f"Época {epoca+1} | Loss EDO: {loss_total.item():.2e}")
 
 
-    X_=Rede_Campos(time).cpu().detach().numpy()
+        # if a.shape = [n, m, l] and b.shape = [m, j],
+        # torch.tensordot(a, b, dims = ([1], [0]))
+        # produces a tensor of shape [n, l, j], where each element is computed by summing over the specified index/indices.
+        # 
+        # if a.shape = [n, m, l] and b.shape = [n, l, j],
+        # torch.bmm(a, b)
+        # produces a tensor of shape [n, m, j], where the n-th element in the 1st index is computed as the matrix multiplication of the matrices in the n-th index of a and b.
 
 
-    # ==============================================================================
-    # FASE 3A: Otimizar APENAS os Gammas (Rede_Campos CONGELADA)
-    # ==============================================================================
-    param_gamma = tc.nn.Parameter(tc.tensor(init_guess_gams, device=device))
+        y_fixo = y_fixo.detach()
+        #time = time.detach().requires_grad_(True)
+        opt_campos = tc.optim.Adam(Rede_Campos.parameters(), lr=5e-3)
+        scheduler_cam = tc.optim.lr_scheduler.ReduceLROnPlateau(opt_campos, mode='min', factor=0.5, patience=200)
 
-    opt_gamma = tc.optim.Adam([param_gamma], lr=1e-2)
+        param_qutip = tc.tensor([0.0, 0.0], device=device, dtype=time.dtype)
+        #param_qutip = Rede_Campos.parametro
 
-    for epoca in range(600):
-        opt_gamma.zero_grad()
-        
-        #gammas_positivos = tc.nn.functional.softplus(param_gamma)
-        
-        # Avalia a Rede_Campos sem calcular gradientes para ela
-        with tc.no_grad():
+
+        #for n, t in [("y_fixo", y_fixo), ("dX_dt_fixo", dX_dt_fixo), ("time", time), ("param_qutip", param_qutip)]:
+        #    print(n, t.requires_grad, t.grad_fn)
+
+        for epoca in range(200):
+            opt_campos.zero_grad()
+            
+            # Rede de campos prevê J(t)
             z = Rede_Campos(time)
             j_fields = [z[:, i:i+1] for i in range(NUM_CAMPOS)]
             j_fields = tc.stack(j_fields)
             j_fields = j_fields.squeeze(-1)
             j_fields = j_fields.T
 
-        loss_edo = 0.0
-        for estado_idx in range(NUM_ESTADOS):
-            idx_start = estado_idx * NUM_OBSERVAVEIS
-            idx_end = idx_start + NUM_OBSERVAVEIS
+            loss_edo = 0.0
+            for estado_idx in range(NUM_ESTADOS):
+                idx_start = estado_idx * NUM_OBSERVAVEIS
+                idx_end = idx_start + NUM_OBSERVAVEIS
 
-            y_cond = y_fixo[:, idx_start:idx_end]
-            dX_dt_cond = dX_dt_fixo[:, idx_start:idx_end]
+                y_cond = y_fixo[:, idx_start:idx_end]
+                dX_dt_cond = dX_dt_fixo[:, idx_start:idx_end]
+                #Consider taking param_qutip**2 if negative values are explored
+                residuos = calculate_physics_loss(commcoeff, collcoef, cnstcoef, param_qutip, y_cond, dX_dt_cond, j_fields)
+                loss_edo += residuos.mean()
 
-            residuos = calculate_physics_loss(commcoeff, collcoef, cnstcoef, param_gamma, y_cond, dX_dt_cond, j_fields)
-            loss_edo += residuos.mean()
+            loss_edo /= NUM_ESTADOS
+            """
+            dz = tc.cat([
+                tc.autograd.grad(
+                    outputs=z[:, j],
+                    inputs=time_grad,
+                    grad_outputs=tc.ones_like(z[:, j]),
+                    create_graph=False,
+                    retain_graph=True
+                )[0]
+                for j in range(z.shape[1])
+            ], dim=1)
+            """
+            loss_endpts = ((j_fields[0,:] - tc.from_numpy(ctrls[0,:]))**2).mean() + ((j_fields[-1,:] - tc.from_numpy(ctrls[-1,:]))**2).mean()
+            loss_total = loss_edo + 0.5*loss_endpts#
 
-        loss_edo /= NUM_ESTADOS
-        
-        # Perda Total com Regularização L1 nos Gammas
-        loss_total = loss_edo
-        
-        loss_total.backward()
-        opt_gamma.step()
+            loss_total.backward()
+            opt_campos.step()
+            scheduler_cam.step(loss_total)
 
-    # ==============================================================================
-    # FASE 3B: Refinamento Concomitante Fino (Campos + Gammas)
-    # ==============================================================================
-    tc.autograd.set_detect_anomaly(True)
-    opt_conjunto = tc.optim.Adam([
-        {'params': Rede_Campos.parameters(), 'lr': 5e-4}, # LR reduzido para proteger os campos
-        {'params': [param_gamma],            'lr': 5e-3}
-    ])
-
-    time = time.detach().requires_grad_(True)
-
-    print(time.grad_fn)
-    print(loss_edo.grad_fn)
-
-    # I try this to implement adaptive weights.
-    #prm = [p for p in Rede_Campos.parameters() if p.requires_grad]
-    #def gnorm(L):
-    #    g = tc.autograd.grad(L, prm, retain_graph=True, allow_unused=True)
-    #    return tc.sqrt(sum((x**2).sum() for x in g if x is not None))
-    #w = None; alpha = 0.9   # moving-average factor
-
-    for epoca in tqdm(range(1000)):
-        opt_conjunto.zero_grad()
-        
-        #gammas_positivos = tc.nn.functional.softplus(param_gamma)
-        z = Rede_Campos(time)
-        j_fields = [z[:, i:i+1] for i in range(NUM_CAMPOS)]
-        j_fields = tc.stack(j_fields)
-        j_fields = j_fields.squeeze(-1)
-        j_fields = j_fields.T
-
-        loss_edo = 0.0
-        for estado_idx in range(NUM_ESTADOS):
-            idx_start = estado_idx * NUM_OBSERVAVEIS
-            idx_end = idx_start + NUM_OBSERVAVEIS
-
-            y_cond = y_fixo[:, idx_start:idx_end]
-            dX_dt_cond = dX_dt_fixo[:, idx_start:idx_end]
-
-            residuos = calculate_physics_loss(commcoeff, collcoef, cnstcoef, param_gamma, y_cond, dX_dt_cond, j_fields)
-            loss_edo += residuos.mean()
-
-        loss_edo /= NUM_ESTADOS
-
-        #dz = tc.cat([
-        #        tc.autograd.grad(
-        #            outputs=z[:, j],
-        #            inputs=time,
-        #            grad_outputs=tc.ones_like(z[:, j]),
-        #            create_graph=True,
-        #            #retain_graph=True
-        #        )[0]
-        #        for j in range(z.shape[1])
-        #], dim=1)
-        
-        loss_endpts = ((j_fields[0,:] - tc.from_numpy(ctrls[0,:]))**2).mean() + ((j_fields[-1,:] - tc.from_numpy(ctrls[-1,:]))**2).mean()
-        loss_osc = (((j_fields[0:25,:] - j_fields[1:26,:])/time[1])**2 + ((j_fields[-25:,:] - j_fields[-26:-1,:])/time[1])**2).mean()
-        #loss_osc = (dz**2).mean()
-
-        #losses = tc.stack([loss_edo, loss_endpts, loss_osc])
-        #if epoca % 100 == 0:
-        #    n = tc.stack([gnorm(L) for L in losses])
-        #    w_new = (n.sum()/(n + 1e-12)).detach()
-        #    w = w_new if w is None else alpha*w + (1-alpha)*w_new
-        #loss_total = (w*losses).sum()
-        loss_total = loss_edo + 0.25* loss_endpts + 0.1 * loss_osc
-        
-        loss_total.backward()
-        opt_conjunto.step()
-
-        #if (epoca + 1) % 500 == 0:
-        #    g_est = param_gamma.detach().cpu().numpy()
-        #    print(f"Época {epoca+1} | Loss EDO: {loss_edo.item():.2e} | Gammas Estimados: {np.round(g_est, 5)}")
+            #if (epoca + 1) % 500 == 0:
+            #    print(f"Época {epoca+1} | Loss EDO: {loss_total.item():.2e}")
 
 
-    X_  = Rede_Campos(time).detach().numpy()
-    Opt_gammas = param_gamma.detach().cpu().numpy()
-
-    ls_errs_gams[k] = np.sqrt(np.mean((Opt_gammas - gams)**2))
-    ls_errs_fields[k] = np.sqrt(np.mean((X_ - ctrls)**2))
+        X_=Rede_Campos(time).cpu().detach().numpy()
 
 
-merged = np.vstack((params_list, ls_errs_gams, ls_errs_fields))    
+        # ==============================================================================
+        # FASE 3A: Otimizar APENAS os Gammas (Rede_Campos CONGELADA)
+        # ==============================================================================
+        param_gamma = tc.nn.Parameter(tc.tensor(init_guess_gams, device=device, dtype=time.dtype))
+
+        opt_gamma = tc.optim.Adam([param_gamma], lr=1e-2)
+
+        for epoca in range(300):
+            opt_gamma.zero_grad()
+            
+            #gammas_positivos = tc.nn.functional.softplus(param_gamma)
+            
+            # Avalia a Rede_Campos sem calcular gradientes para ela
+            with tc.no_grad():
+                z = Rede_Campos(time)
+                j_fields = [z[:, i:i+1] for i in range(NUM_CAMPOS)]
+                j_fields = tc.stack(j_fields)
+                j_fields = j_fields.squeeze(-1)
+                j_fields = j_fields.T
+
+            loss_edo = 0.0
+            for estado_idx in range(NUM_ESTADOS):
+                idx_start = estado_idx * NUM_OBSERVAVEIS
+                idx_end = idx_start + NUM_OBSERVAVEIS
+
+                y_cond = y_fixo[:, idx_start:idx_end]
+                dX_dt_cond = dX_dt_fixo[:, idx_start:idx_end]
+
+                residuos = calculate_physics_loss(commcoeff, collcoef, cnstcoef, param_gamma, y_cond, dX_dt_cond, j_fields)
+                loss_edo += residuos.mean()
+
+            loss_edo /= NUM_ESTADOS
+            
+            # Perda Total com Regularização L1 nos Gammas
+            loss_total = loss_edo
+            
+            loss_total.backward()
+            opt_gamma.step()
+
+        # ==============================================================================
+        # FASE 3B: Refinamento Concomitante Fino (Campos + Gammas)
+        # ==============================================================================
+        tc.autograd.set_detect_anomaly(True)
+        opt_conjunto = tc.optim.Adam([
+            {'params': Rede_Campos.parameters(), 'lr': 5e-4}, # LR reduzido para proteger os campos
+            {'params': [param_gamma],            'lr': 5e-3}
+        ])
+
+        time = time.detach().requires_grad_(True)
+
+        # I try this to implement adaptive weights.
+        #prm = [p for p in Rede_Campos.parameters() if p.requires_grad]
+        #def gnorm(L):
+        #    g = tc.autograd.grad(L, prm, retain_graph=True, allow_unused=True)
+        #    return tc.sqrt(sum((x**2).sum() for x in g if x is not None))
+        #w = None; alpha = 0.9   # moving-average factor
+
+        for epoca in range(500):
+            opt_conjunto.zero_grad()
+            
+            #gammas_positivos = tc.nn.functional.softplus(param_gamma)
+            z = Rede_Campos(time)
+            j_fields = [z[:, i:i+1] for i in range(NUM_CAMPOS)]
+            j_fields = tc.stack(j_fields)
+            j_fields = j_fields.squeeze(-1)
+            j_fields = j_fields.T
+
+            loss_edo = 0.0
+            for estado_idx in range(NUM_ESTADOS):
+                idx_start = estado_idx * NUM_OBSERVAVEIS
+                idx_end = idx_start + NUM_OBSERVAVEIS
+
+                y_cond = y_fixo[:, idx_start:idx_end]
+                dX_dt_cond = dX_dt_fixo[:, idx_start:idx_end]
+
+                residuos = calculate_physics_loss(commcoeff, collcoef, cnstcoef, param_gamma, y_cond, dX_dt_cond, j_fields)
+                loss_edo += residuos.mean()
+
+            loss_edo /= NUM_ESTADOS
+
+            #dz = tc.cat([
+            #        tc.autograd.grad(
+            #            outputs=z[:, j],
+            #            inputs=time,
+            #            grad_outputs=tc.ones_like(z[:, j]),
+            #            create_graph=True,
+            #            #retain_graph=True
+            #        )[0]
+            #        for j in range(z.shape[1])
+            #], dim=1)
+            
+            loss_endpts = ((j_fields[0,:] - tc.from_numpy(ctrls[0,:]))**2).mean() + ((j_fields[-1,:] - tc.from_numpy(ctrls[-1,:]))**2).mean()
+            loss_osc = (((j_fields[0:25,:] - j_fields[1:26,:])/time[1])**2 + ((j_fields[-25:,:] - j_fields[-26:-1,:])/time[1])**2).mean()
+            #loss_osc = (dz**2).mean()
+
+            #losses = tc.stack([loss_edo, loss_endpts, loss_osc])
+            #if epoca % 100 == 0:
+            #    n = tc.stack([gnorm(L) for L in losses])
+            #    w_new = (n.sum()/(n + 1e-12)).detach()
+            #    w = w_new if w is None else alpha*w + (1-alpha)*w_new
+            #loss_total = (w*losses).sum()
+            loss_total = loss_edo + 0.25* loss_endpts + 0.1 * loss_osc
+            
+            loss_total.backward()
+            opt_conjunto.step()
+
+            #if (epoca + 1) % 500 == 0:
+            #    g_est = param_gamma.detach().cpu().numpy()
+            #    print(f"Época {epoca+1} | Loss EDO: {loss_edo.item():.2e} | Gammas Estimados: {np.round(g_est, 5)}")
+
+
+        X_  = Rede_Campos(time).detach().numpy()
+        Opt_gammas = param_gamma.detach().cpu().numpy()
+
+        MAE_Gammas[l] = np.mean(np.abs(Opt_gammas - gams))
+        MAE_Fields[l] = np.mean(np.abs(X_ - ctrls))
+
+    ls_errs_gams[k] = np.mean(MAE_Gammas)
+    ls_errs_fields[k] = np.mean(MAE_Fields)
+    ls_std_gams[k] = np.std(MAE_Gammas)
+    ls_std_fields[k] = np.std(MAE_Fields)
+
+
+merged = np.vstack((params_list, ls_errs_gams, ls_errs_fields, ls_std_gams, ls_std_fields))    
 df_from_numpy = pd.DataFrame(merged.T)
 
-header = [SWEEP] + [f"RMSE_Gams"] + [f"RMSE_Fields"]
+header = [SWEEP] + [f"MAE_Gams"] + [f"MAE_Fields"] + [f"std_Gams"] + [f"std_Fields"]
 
 # Exporting the NumPy-based DataFrame
-df_from_numpy.to_csv('../data/One-qubit_sweep_sig.csv', index=False, header=header)
+df_from_numpy.to_csv('../data/Avr_One-qubit_sweep_sig.csv', index=False, header=header)
