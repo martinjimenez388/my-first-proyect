@@ -58,6 +58,13 @@ Open the example notebooks:
 jupyter notebook Examples/PINN_control_GATE_3levs_FreqTrick.ipynb
 jupyter notebook Examples/PINN_control_4levels_pre_trained.ipynb
 ```
+## Use the Docker container to run with CUDA
+
+Build and run the container using
+```bash
+docker build -t quantumcontrol:latest .
+docker run --rm -it --gpus all -p 8888:8888 -v ${PWD}:/app quantumcontrol:latest
+```
 
 ## Loss Function
 

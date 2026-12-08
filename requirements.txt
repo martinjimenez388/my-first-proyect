@@ -4,6 +4,3 @@ tqdm
 numba
 matplotlib
 scipy
-torch
-torchvision
-torchaudio
